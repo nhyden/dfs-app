@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DFS Jangkauan Jaringan Jalan</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 0 auto; padding: 20px; line-height: 1.5; }
+  fieldset { margin: 18px 0; border: 1px solid #bbb; border-radius: 6px; }
+  legend { font-weight: bold; }
+  label { display: block; margin: 8px 0; }
+  input[type=text], input[type=number], select { padding: 6px; width: 100%; max-width: 480px; }
+  button { padding: 8px 16px; cursor: pointer; }
+  canvas { max-width: 100%; border: 1px solid #ccc; }
+  table { border-collapse: collapse; width: 100%; margin-top: 12px; }
+  th, td { border: 1px solid #ccc; padding: 6px 10px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+</style>
+</head>
+<body>
+
+<!-- FITUR 1: ANTAR MUKA UTAMA -->
+<h1>DFS untuk Memetakan Jangkauan Jaringan Jalan</h1>
+<p>Persimpangan = simpul, ruas jalan = sisi. DFS menelusuri semua lokasi yang dapat dijangkau dari satu titik awal.</p>
+
+<fieldset>
+  <legend>1. Data jaringan jalan</legend>
+  <label>File JSON hasil ekspor OpenStreetMap (opsional):
+    <input type="file" id="file" accept=".json"></label>
+  <p id="info">Data saat ini: grid sintetis (bawaan).</p>
+  <label>Jenis graf (untuk peta dan benchmark):
+  <select id="jenis">
+    <option value="osm">Jaringan jalan OSM (data nyata)</option>
+    <option value="grid">Grid sintetis (kasus menengah)</option>
+    <option value="jalur">Jalur lurus (kasus terburuk: kedalaman = V)</option>
+    <option value="bintang">Bintang (kasus terbaik: kedalaman = 2)</option>
+  </select></label>
+</fieldset>
+
+<fieldset>
+  <legend>2. Jalankan satu kali dan lihat area jangkauan</legend>
+  <!-- FITUR 2: PILIH ITERATIF / REKURSIF -->
+  <label>Algoritma:
+    <select id="alg">
+      <option value="it">Iteratif</option>
+      <option value="rec">Rekursif</option>
+    </select></label>
+  <!-- FITUR 3: USER MENENTUKAN INPUT SIZE -->
+  <label>Ukuran masukan V (jumlah simpul):
+    <input type="number" id="ukuran" value="1000" min="1" max="100000"></label>
+  <button id="btnJalan">Jalankan DFS</button>
+  <p id="hasil"></p>
+  <canvas id="peta" width="560" height="420"></canvas>
+</fieldset>
+
+<fieldset>
+  <legend>3. Benchmark: bandingkan running time</legend>
+  <label>Ukuran masukan V (pisahkan dengan koma):
+    <input type="text" id="daftarUkuran" value="1,10,20,50,100,200,500,1000,2000,3000,5000,7000,10000"></label>
+  <label><input type="checkbox" id="cRec" checked> Rekursif</label>
+  <label><input type="checkbox" id="cIt" checked> Iteratif</label>
+  <button id="btnBench">Mulai benchmark</button>
+  <p id="eksp"></p>
+
+  <!-- FITUR 5: VISUALISASI GRAFIK RUNNING TIME -->
+  <canvas id="grafik" width="800" height="380"></canvas>
+
+  <!-- FITUR 4: TABEL PERBANDINGAN RUNNING TIME -->
+  <table id="tabel">
+    <thead><tr><th>V</th><th>E</th><th>Rekursif (ms)</th><th>Iteratif (ms)</th><th>Terjangkau</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</fieldset>
+
+<script>
+const $ = id => document.getElementById(id);
+
+// ============ BAGIAN 1: GRAF ============
+let OSM = null;
+
+function seededRandom(seed) {
+  return () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+}
+
+function buildGraph(V, drop = 0.1) {
+  const rand = seededRandom(7), w = Math.ceil(Math.sqrt(V));
+  const adj = Array.from({ length: V }, () => []), xy = [];
+  let E = 0;
+  for (let i = 0; i < V; i++) {
+    xy.push([i % w, -Math.floor(i / w)]);
+    if (i % w + 1 < w && i + 1 < V && rand() >= drop) { adj[i].push(i + 1); adj[i + 1].push(i); E++; }
+    if (i + w < V && rand() >= drop)                  { adj[i].push(i + w); adj[i + w].push(i); E++; }
+  }
+  return { V, E, adj, xy };
+}
+
+function loadOSM(d) {
+  const N = d.nodes.length, adj = Array.from({ length: N }, () => []);
+  for (const [a, b] of d.edges) if (a !== b) { adj[a].push(b); adj[b].push(a); }
+  const comp = new Int32Array(N).fill(-1);
+  let best = [];
+  for (let s = 0; s < N; s++) {
+    if (comp[s] >= 0) continue;
+    const q = [s]; comp[s] = s;
+    for (let h = 0; h < q.length; h++)
+      for (const v of adj[q[h]]) if (comp[v] < 0) { comp[v] = s; q.push(v); }
+    if (q.length > best.length) best = q;
+  }
+  OSM = { adj, nodes: d.nodes, order: best, N, E: d.edges.length };
+}
+
+function subgraf(V) {
+  const m = Math.min(V, OSM.order.length), id = new Map();
+  for (let i = 0; i < m; i++) id.set(OSM.order[i], i);
+  const adj = Array.from({ length: m }, () => []), xy = [];
+  let E = 0;
+  for (let i = 0; i < m; i++) {
+    const u = OSM.order[i];
+    xy.push(OSM.nodes[u]);
+    for (const v of OSM.adj[u]) {
+      const j = id.get(v);
+      if (j !== undefined && j > i) { adj[i].push(j); adj[j].push(i); E++; }
+    }
+  }
+  return { V: m, E, adj, xy };
+}
+
+function jalurLurus(V) {                      // kasus terburuk: kedalaman = V
+  const adj = Array.from({ length: V }, () => []), xy = [];
+  for (let i = 0; i < V; i++) {
+    xy.push([i, 0]);
+    if (i + 1 < V) { adj[i].push(i + 1); adj[i + 1].push(i); }
+  }
+  return { V, E: Math.max(0, V - 1), adj, xy };
+}
+
+function bintang(V) {                         // kasus terbaik: kedalaman = 2
+  const adj = Array.from({ length: V }, () => []), xy = [[0, 0]];
+  for (let i = 1; i < V; i++) {
+    const a = 2 * Math.PI * i / Math.max(1, V - 1);
+    xy.push([Math.cos(a), Math.sin(a)]);
+    adj[0].push(i); adj[i].push(0);
+  }
+  return { V, E: Math.max(0, V - 1), adj, xy };
+}
+
+function getGraph(V) {
+  const j = $('jenis').value;
+  if (j === 'jalur') return jalurLurus(V);
+  if (j === 'bintang') return bintang(V);
+  if (j === 'grid') return buildGraph(V);
+  return OSM ? subgraf(V) : buildGraph(V);    // 'osm'
+}
+
+$('file').onchange = async e => {
+  try {
+    loadOSM(JSON.parse(await e.target.files[0].text()));
+    $('info').textContent = `Data OSM: ${OSM.N} simpul, ${OSM.E} ruas. Komponen terbesar: ${OSM.order.length} simpul.`;
+  } catch (err) {
+    OSM = null; $('info').textContent = 'File tidak valid. Pakai file dari ekspor_osm.py.';
+  }
+};
+
+// ============ BAGIAN 2: DUA ALGORITMA DFS ============
+function dfsRekursif(g, s) {
+  const visited = new Uint8Array(g.V);
+  let count = 0;
+  function kunjungi(u) {
+    visited[u] = 1; count++;
+    for (const v of g.adj[u]) if (!visited[v]) kunjungi(v);
+  }
+  kunjungi(s);
+  return { visited, count };
+}
+
+function dfsIteratif(g, s) {
+  const visited = new Uint8Array(g.V);
+  const ptr = new Int32Array(g.V);
+  const stack = new Int32Array(g.V);
+  let sp = 0, count = 1;
+  visited[s] = 1; stack[sp++] = s;
+  while (sp > 0) {
+    const u = stack[sp - 1];
+    if (ptr[u] < g.adj[u].length) {
+      const v = g.adj[u][ptr[u]++];
+      if (!visited[v]) { visited[v] = 1; count++; stack[sp++] = v; }
+    } else {
+      sp--;
+    }
+  }
+  return { visited, count };
+}
+
+function jalankan(alg, g) {
+  try { return alg === 'rec' ? dfsRekursif(g, 0) : dfsIteratif(g, 0); }
+  catch (e) { if (e instanceof RangeError) return null; throw e; }
+}
+
+// ============ BAGIAN 3: PETA JANGKAUAN ============
+function gambarPeta(g, visited) {
+  const c = $('peta'), x = c.getContext('2d'), W = c.width, H = c.height, pad = 15;
+  x.clearRect(0, 0, W, H);
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const [a, b] of g.xy) { x0 = Math.min(x0, a); x1 = Math.max(x1, a); y0 = Math.min(y0, b); y1 = Math.max(y1, b); }
+  const sk = Math.min((W - 2 * pad) / (x1 - x0 || 1), (H - 2 * pad) / (y1 - y0 || 1));
+  const P = i => [pad + (g.xy[i][0] - x0) * sk, H - pad - (g.xy[i][1] - y0) * sk];
+  x.strokeStyle = '#bbb'; x.beginPath();
+  for (let u = 0; u < g.V; u++) for (const v of g.adj[u]) if (v > u) {
+    const a = P(u), b = P(v); x.moveTo(a[0], a[1]); x.lineTo(b[0], b[1]);
+  }
+  x.stroke();
+  for (let i = 0; i < g.V; i++) {
+    const p = P(i);
+    x.fillStyle = visited[i] ? '#d97706' : '#888';
+    x.beginPath(); x.arc(p[0], p[1], 2.5, 0, 7); x.fill();
+  }
+  const s = P(0); x.strokeStyle = '#000'; x.lineWidth = 2;
+  x.beginPath(); x.arc(s[0], s[1], 7, 0, 7); x.stroke(); x.lineWidth = 1;
+}
+
+$('btnJalan').onclick = () => {
+  const V = Math.max(1, Math.min(100000, +$('ukuran').value || 1));
+  const g = getGraph(V), alg = $('alg').value;
+  const t0 = performance.now(), r = jalankan(alg, g), t = performance.now() - t0;
+  if (!r) { $('hasil').textContent = 'Stack overflow: rekursi terlalu dalam untuk ukuran ini. Coba versi iteratif.'; return; }
+  $('hasil').textContent = `Simpul V=${g.V}, ruas E=${g.E}. Terjangkau: ${r.count} simpul (${(100 * r.count / g.V).toFixed(0)}%). Waktu: ${t.toFixed(3)} ms.`;
+  gambarPeta(g, r.visited);
+};
+
+// ============ BAGIAN 4: MENGUKUR RUNNING TIME ============
+function ukurWaktu(alg, g) {
+  if (jalankan(alg, g) === null) return null;
+  const reps = Math.max(1, Math.ceil(200000 / (g.V + g.E + 1)));
+  let terbaik = Infinity;
+  for (let k = 0; k < 5; k++) {
+    const t0 = performance.now();
+    for (let i = 0; i < reps; i++) jalankan(alg, g);
+    terbaik = Math.min(terbaik, (performance.now() - t0) / reps);
+  }
+  return terbaik;
+}
+
+// ============ BAGIAN 5: GRAFIK ============
+function gambarGrafik(data) {
+  const c = $('grafik'), x = c.getContext('2d'), W = c.width, H = c.height, m = 60;
+  x.clearRect(0, 0, W, H);
+  const nilai = data.flatMap(d => [d.rec, d.it]).filter(t => t != null);
+  if (!nilai.length) return;
+  const maxV = Math.max(...data.map(d => d.V)), maxT = Math.max(...nilai) * 1.1;
+  const X = v => m + v / maxV * (W - m - 20), Y = t => H - m - t / maxT * (H - m - 25);
+  x.font = '12px sans-serif'; x.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const t = maxT * i / 4, y = Y(t), v = maxV * i / 4;
+    x.strokeStyle = '#ddd'; x.beginPath(); x.moveTo(m, y); x.lineTo(W - 20, y); x.stroke();
+    x.fillStyle = '#333'; x.textAlign = 'right'; x.fillText(t.toFixed(3), m - 6, y + 4);
+    x.textAlign = 'center'; x.fillText(Math.round(v), X(v), H - m + 18);
+  }
+  x.fillText('Ukuran masukan V (simpul)', W / 2, H - 8);
+  x.save(); x.translate(14, H / 2); x.rotate(-Math.PI / 2); x.fillText('Waktu (ms)', 0, 0); x.restore();
+  const seri = [['rec', '#d97706', 'Rekursif', m + 10], ['it', '#0f766e', 'Iteratif', m + 110]];
+  for (const [k, warna, nama, lx] of seri) {
+    x.strokeStyle = x.fillStyle = warna; x.lineWidth = 2; x.beginPath();
+    let mulai = false;
+    for (const d of data) {
+      if (d[k] == null) continue;
+      mulai ? x.lineTo(X(d.V), Y(d[k])) : x.moveTo(X(d.V), Y(d[k]));
+      mulai = true;
+    }
+    x.stroke();
+    for (const d of data) if (d[k] != null) { x.beginPath(); x.arc(X(d.V), Y(d[k]), 3, 0, 7); x.fill(); }
+    x.textAlign = 'left'; x.fillText('● ' + nama, lx, 14);
+  }
+}
+
+// ============ BAGIAN 6: EKSPONEN EMPIRIS ============
+function eksponen(data, kunci) {
+  const p = data.filter(d => d.V >= 100 && d[kunci] > 0);
+  if (p.length < 3) return null;
+  const X = p.map(d => Math.log(d.V + d.E)), Y = p.map(d => Math.log(d[kunci]));
+  const n = p.length, mx = X.reduce((a, b) => a + b) / n, my = Y.reduce((a, b) => a + b) / n;
+  let sxy = 0, sxx = 0;
+  for (let i = 0; i < n; i++) { sxy += (X[i] - mx) * (Y[i] - my); sxx += (X[i] - mx) ** 2; }
+  return sxy / sxx;
+}
+
+// ============ BAGIAN 7: BENCHMARK ============
+const jeda = () => new Promise(r => setTimeout(r, 10));
+
+$('btnBench').onclick = async () => {
+  const ukuran = [...new Set($('daftarUkuran').value.split(/[,\s]+/).map(Number)
+    .filter(n => n >= 1 && n <= 100000).map(Math.round))].sort((a, b) => a - b);
+  const pakaiRec = $('cRec').checked, pakaiIt = $('cIt').checked;
+  if (!ukuran.length || !(pakaiRec || pakaiIt)) { $('eksp').textContent = 'Isi ukuran V dan pilih minimal satu algoritma.'; return; }
+
+  const btn = $('btnBench'); btn.disabled = true; btn.textContent = 'Mengukur...';
+  const tbody = $('tabel').tBodies[0]; tbody.innerHTML = ''; $('eksp').textContent = '';
+  const hasil = [];
+  const f = t => t === undefined ? '-' : t === null ? 'stack overflow' : t.toFixed(4);
+
+  for (const V of ukuran) {
+    const g = getGraph(V);
+    const rec = pakaiRec ? ukurWaktu('rec', g) : undefined;
+    const it  = pakaiIt  ? ukurWaktu('it', g)  : undefined;
+    const reach = jalankan('it', g).count;
+    hasil.push({ V: g.V, E: g.E, rec, it });
+    tbody.insertRow().innerHTML = `<td>${g.V}</td><td>${g.E}</td><td>${f(rec)}</td><td>${f(it)}</td><td>${reach}</td>`;
+    gambarGrafik(hasil);
+    await jeda();
+  }
+  const a = eksponen(hasil, 'rec'), b = eksponen(hasil, 'it'), s = k => k === null ? 'n/a' : k.toFixed(2);
+  $('eksp').textContent = `Eksponen empiris (V ≥ 100): rekursif ≈ ${s(a)}, iteratif ≈ ${s(b)}. Dekat 1 berarti waktu tumbuh linear terhadap V+E, sesuai Θ(V+E).`;
+  btn.disabled = false; btn.textContent = 'Ulangi benchmark';
+};
+
+$('btnJalan').click();
+</script>
+</body>
+</html>
