@@ -63,6 +63,6 @@ Lalu buka `index.html` dan unggah `bandung.json` pada kotak "Data jaringan jalan
 
 ## Penulis
 
-* Nikita Hyden Auralia Marimbun (103012430048)
+* Nikita Hyden Auralia Marimbun (103012430048) / nhyden (hydenauralia@gmail.com)
 
 Data peta: © OpenStreetMap contributors ([ODbL](https://www.openstreetmap.org/copyright)).
